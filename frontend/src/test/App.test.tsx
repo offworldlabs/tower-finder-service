@@ -207,6 +207,8 @@ describe("App", () => {
       name: "WBZ-TV",
       frequency_mhz: 96.1,
       received_power_dbm: -70,
+      // Between the two thresholds, so the pair shows two tiers.
+      expected_area_km2: 1200,
       // The server always sends the key, empty when the tower stands alone. A
       // `length && ...` guard would render that empty array as a literal "0".
       shared_callsigns: [] as string[],
@@ -230,8 +232,15 @@ describe("App", () => {
     await search(user);
 
     await waitFor(() => expect(document.querySelectorAll("tbody tr")).toHaveLength(2));
-    expect(screen.getByRole("cell", { name: /^Best$/ })).toBeInTheDocument();
-    expect(screen.getByRole("cell", { name: /^Middle$/ })).toBeInTheDocument();
+    // The tier is the detect area's, not the row's place in the list: 16,900
+    // km² is usable, 1,200 km² is worth a test and no more.
+    expect(screen.getByRole("cell", { name: /^Good$/ })).toBeInTheDocument();
+    expect(screen.getByRole("cell", { name: /^Worth testing$/ })).toBeInTheDocument();
+    // The thresholds are a hover on the heading, not a paragraph under the table.
+    expect(screen.getByRole("columnheader", { name: /Rank Tier/ })).toHaveAttribute(
+      "title",
+      expect.stringMatching(/Good at 2,000 km² or more.*Worth testing from 500/),
+    );
     expect(screen.getByText(/\+ WGBH-DT2/)).toBeInTheDocument();
     // Exact name: a stray "0" from the empty list would make this "WBZ0".
     expect(screen.getByRole("cell", { name: "WBZ" })).toBeInTheDocument();
@@ -411,6 +420,8 @@ describe("App", () => {
     await waitFor(() => expect(document.querySelector("tbody tr")).toBeInTheDocument());
     // Blank, not "NaN" and not a placeholder that would read as a real zero.
     expect(document.querySelector("tbody .detect-area")?.textContent).toBe("");
+    // No area, so no verdict either: a tier chip here would be a guess.
+    expect(document.querySelector("tbody .tier")?.textContent).toBe("");
     expect(document.querySelector("tbody .point")?.textContent).toBe("");
     // The top pick card keeps exactly its old text.
     const summary = document.querySelector(".summary-strip");

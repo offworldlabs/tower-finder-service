@@ -1,6 +1,6 @@
 import { useMemo, useState, type KeyboardEvent } from "react";
 import "./ResultsTable.css";
-import { rankTier } from "../utils/rankTier";
+import { GOOD_AREA_KM2, TESTING_AREA_KM2, rankTier } from "../utils/rankTier";
 import {
   bearingCardinal,
   beyondHorizon,
@@ -28,6 +28,11 @@ const BAND_BG = {
   UHF: "var(--band-uhf-wash)",
 };
 
+const AREA_FORMAT = new Intl.NumberFormat("en-GB");
+const GOOD = AREA_FORMAT.format(GOOD_AREA_KM2);
+const TESTING = AREA_FORMAT.format(TESTING_AREA_KM2);
+const TIER_TITLE = `From the detect area: Good at ${GOOD} km² or more, Worth testing from ${TESTING}, Unlikely usable below that.`;
+
 const EIRP_TITLE =
   "Effective isotropic radiated power: the power an antenna radiating equally in every direction would need to look as strong as this tower does in its main beam.";
 const ERP_TITLE =
@@ -42,8 +47,9 @@ const COLUMNS: { label: React.ReactNode; sort: SortKey; title?: string }[] = [
   // What to pick first, then what it is, then how good and how strong, then
   // where to aim. Where the tower stands comes last: it is on the map.
   { label: "#", sort: "rank", title: "Rank: the server's order, best illuminator first" },
-  // The tier is the rank's quintile, so it sorts as the rank does.
-  { label: "Rank Tier", sort: "rank" },
+  // Sorts as the rank does: the tier is the detect area in three bands, and the
+  // area column beside it already sorts on that.
+  { label: "Rank Tier", sort: "rank", title: TIER_TITLE },
   { label: "Callsign", sort: "callsign" },
   { label: "Freq (MHz)", sort: "frequency" },
   { label: "Band", sort: "band" },
@@ -131,7 +137,7 @@ export default function ResultsTable({ towers, onHover, onSelect, selected }: Re
           </thead>
           <tbody>
             {sorted.map((t) => {
-              const tier = rankTier(t.rank, towers.length);
+              const tier = rankTier(t);
               // Past the horizon the tower is still listed — it just reads as
               // muted, so a low-ranked but familiar transmitter explains itself.
               const overHorizon = beyondHorizon(t.distance_km, t.horizon_km);
@@ -159,9 +165,11 @@ export default function ResultsTable({ towers, onHover, onSelect, selected }: Re
                     </span>
                   </td>
                   <td className="tier">
-                    <span className="chip" style={{ color: tier.color, background: tier.bg }}>
-                      {tier.label}
-                    </span>
+                    {tier.label && (
+                      <span className="chip" style={{ color: tier.color, background: tier.bg }}>
+                        {tier.label}
+                      </span>
+                    )}
                   </td>
                   <td className="callsign">
                     {t.callsign || "—"}
