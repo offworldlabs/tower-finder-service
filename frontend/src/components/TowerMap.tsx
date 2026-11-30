@@ -179,7 +179,7 @@ export default function TowerMap({
         )}
 
         {towers.map((t) => {
-          const tier = rankTier(t.rank, towers.length);
+          const tier = rankTier(t);
           const isHighlighted = Boolean(
             highlighted &&
               highlighted.callsign === t.callsign &&
@@ -229,7 +229,8 @@ export default function TowerMap({
                   </>
                 )}
                 <span style={{ color: tier.color, fontWeight: 600, fontSize: "0.78rem" }}>
-                  #{t.rank} · {tier.label}
+                  #{t.rank}
+                  {tier.label && ` · ${tier.label}`}
                 </span>
                 {t.shared_callsigns && t.shared_callsigns.length > 0 && (
                   <>
@@ -247,8 +248,8 @@ export default function TowerMap({
         <FitBounds towers={towers} userLocation={userLocation} />
       </MapContainer>
 
-      <div className="map-legend" aria-label="Marker colour by rank">
-        <span className="map-legend-title">Rank</span>
+      <div className="map-legend" aria-label="Marker colour by rank tier">
+        <span className="map-legend-title">Tier</span>
         {RANK_TIERS.map((tier) => (
           <span key={tier.tier} className="map-legend-item">
             <span className="map-legend-swatch" style={{ background: tier.color }} />
