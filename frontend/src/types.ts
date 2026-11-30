@@ -57,6 +57,10 @@ export interface TowerQuery {
   altitude_m: number;
   radius_km: number;
   source: string;
+  /** How many towers the search ranked before `limit` cut the list. More than
+   *  the rows returned means the list is a top slice. Absent on an older
+   *  backend. */
+  total?: number | null;
 }
 
 /** /api/towers response */

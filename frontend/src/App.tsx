@@ -5,7 +5,7 @@ import ResultsTable from "./components/ResultsTable";
 import TowerMap from "./components/TowerMap";
 import ThemeSwitch from "./components/ThemeSwitch";
 import { useResolvedTheme } from "./context/ThemeContext";
-import { fetchTowers } from "./api";
+import { fetchTowers, MAX_TOWERS } from "./api";
 import { formatAreaKm2 } from "./utils/format";
 import { readSharedSearch, writeSharedSearch } from "./utils/sharedSearch";
 import type { SearchRequest, Tower, TowerQuery } from "./types";
@@ -29,12 +29,18 @@ function SummaryStrip({
 
   const bands = [...new Set(towers.map((t) => t.band))];
   const best = towers[0];
+  // The server caps one search at MAX_TOWERS. In a dense market more towers
+  // than that are in range, and the count has to say the list is a top slice.
+  const total = query?.total ?? towers.length;
+  const truncated = total > towers.length;
 
   return (
     <div className="summary-strip">
       <div className="card stat-card">
         <span className="stat-value">{towers.length}</span>
-        <span className="label stat-label">Towers Found</span>
+        <span className="label stat-label">
+          {truncated ? `Top Towers Shown — of ${total} in range` : "Towers Found"}
+        </span>
       </div>
       <div className="card stat-card">
         <span className="stat-value">{bands.join(", ")}</span>
@@ -99,7 +105,7 @@ export default function App() {
     setQuery(null);
 
     try {
-      const data = await fetchTowers(lat, lon, altitude, 20, source, frequencies);
+      const data = await fetchTowers(lat, lon, altitude, MAX_TOWERS, source, frequencies);
       setTowers(data.towers);
       setQuery(data.query);
     } catch (err) {

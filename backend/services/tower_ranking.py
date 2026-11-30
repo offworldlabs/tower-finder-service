@@ -1391,8 +1391,9 @@ def process_and_rank(
             scoring must never break the towers endpoint. A config whose
             sort_order does not name a coverage field ignores the annotations.
         diagnostics: Optional dict filled in with what this call actually did:
-            ``ranking`` (which ordering ran), ``calibration_offset_db`` and
-            ``calibrated_towers``. An out-parameter rather than a richer return
+            ``ranking`` (which ordering ran), ``calibration_offset_db``,
+            ``calibrated_towers`` and ``total_towers`` (how many towers ranked,
+            before ``limit`` cut the list). An out-parameter rather than a richer return
             type, because the towers list is what every caller already expects
             back; the routes copy these into the response ``query``.
     """
@@ -1647,6 +1648,9 @@ def process_and_rank(
         )
         diagnostics["calibration_offset_db"] = calibration_offset_db
         diagnostics["calibrated_towers"] = calibrated_towers
+        # Counted before the slice below: how many towers the search found, so a
+        # client can say "200 of 243" rather than pass a capped list off as all.
+        diagnostics["total_towers"] = len(towers)
 
     return towers[:effective_limit]
 

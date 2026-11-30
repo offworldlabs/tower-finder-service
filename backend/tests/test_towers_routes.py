@@ -751,6 +751,15 @@ class TestRankingDiagnostics:
         assert r.status_code == 200
         assert r.json()["query"]["ranking"] == "expected_area_mmr"
 
+    def test_get_reports_how_many_towers_the_limit_cut(self, client):
+        """``query.total`` is counted before the slice, so a client can tell a capped list from a complete one."""
+        full = get_towers(client, f"lat={self._LAT}&lon={self._LON}&source=us", self._SYSTEMS).json()
+        cut = get_towers(client, f"lat={self._LAT}&lon={self._LON}&source=us&limit=1", self._SYSTEMS).json()
+
+        assert full["query"]["total"] == full["count"] > 1
+        assert cut["count"] == 1
+        assert cut["query"]["total"] == full["count"]
+
     def test_get_names_the_plain_sort_when_diversity_is_off(self, client):
         from services import tower_ranking
 

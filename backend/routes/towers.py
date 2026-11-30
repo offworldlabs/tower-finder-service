@@ -237,6 +237,7 @@ async def find_towers(
             "source": source,
             "user_frequencies_mhz": user_freqs,
             "ranking": diagnostics.get("ranking"),
+            "total": diagnostics.get("total_towers"),
         },
         "count": len(towers),
     }
@@ -318,6 +319,7 @@ async def find_towers_with_measurements(payload: MeasurementPayload):
             "source": source,
             "measurement_count": len(measurements),
             "ranking": diagnostics.get("ranking"),
+            "total": diagnostics.get("total_towers"),
             # Null when the sweep carried fewer than two matched TV channels:
             # the node can then tell "the model was corrected by what you sent"
             # from "there was not enough to correct it with".
