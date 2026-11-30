@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useRef, type MutableRefObject } from "react";
 import { MapContainer, TileLayer, Marker, Popup, Circle, useMap } from "../lib/leaflet";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
@@ -95,7 +95,46 @@ function FitBounds({ towers, userLocation }) {
   return null;
 }
 
-export default function TowerMap({ towers, userLocation, highlighted, theme = "light" }) {
+const towerKey = (t) => `${t.rank}-${t.frequency_mhz}`;
+
+/**
+ * Centres the map on the tower a results row was clicked for and opens its
+ * popup. Keyed on `seq` rather than the tower, so a second click on the same
+ * row brings the map back after the operator has panned away.
+ */
+function ShowSelected({
+  selected,
+  markers,
+}: {
+  selected: { tower: any; seq: number } | null;
+  markers: MutableRefObject<Map<string, L.Marker>>;
+}) {
+  const map = useMap();
+
+  useEffect(() => {
+    if (!selected) return;
+    const { tower } = selected;
+    // Never zooms out: someone already close in keeps their zoom.
+    map.setView([tower.latitude, tower.longitude], Math.max(map.getZoom(), 11));
+    markers.current.get(towerKey(tower))?.openPopup();
+    // Where the window is too short for App.css to pin the map, the clicked
+    // row is below it and the map is off screen: bring it back. A no-op when
+    // the map is already in view.
+    map.getContainer().scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [selected?.seq, map]);
+
+  return null;
+}
+
+export default function TowerMap({
+  towers,
+  userLocation,
+  highlighted,
+  selected = null,
+  theme = "light",
+}) {
+  const markers = useRef(new Map<string, L.Marker>());
+
   const center: [number, number] = userLocation
     ? [userLocation.latitude, userLocation.longitude]
     : [39.8, -98.6]; // center of USA (default)
@@ -141,20 +180,26 @@ export default function TowerMap({ towers, userLocation, highlighted, theme = "l
 
         {towers.map((t) => {
           const tier = rankTier(t.rank, towers.length);
+          const isHighlighted = Boolean(
+            highlighted &&
+              highlighted.callsign === t.callsign &&
+              highlighted.frequency_mhz === t.frequency_mhz,
+          );
           return (
             <Marker
-              key={`${t.rank}-${t.frequency_mhz}`}
+              key={towerKey(t)}
+              ref={(marker) => {
+                if (marker) markers.current.set(towerKey(t), marker);
+                else markers.current.delete(towerKey(t));
+              }}
               position={[t.latitude, t.longitude]}
               // Co-located stations (shared masts) get identical Leaflet z-indexes,
               // so DOM order decides and the worst rank would paint on top.
-              // Keep the best-ranked marker visible at every site.
-              zIndexOffset={1000 - t.rank}
-              icon={makeTowerIcon(
-                tier.color,
-                highlighted &&
-                  highlighted.callsign === t.callsign &&
-                  highlighted.frequency_mhz === t.frequency_mhz
-              )}
+              // Keep the best-ranked marker visible at every site — except
+              // under the row being hovered, whose marker comes to the front:
+              // with every tower in range listed, most masts carry several.
+              zIndexOffset={isHighlighted ? 2000 : 1000 - t.rank}
+              icon={makeTowerIcon(tier.color, isHighlighted)}
             >
               <Popup>
                 <span className="popup-callsign">{t.callsign || "Unknown"}</span>
@@ -197,6 +242,7 @@ export default function TowerMap({ towers, userLocation, highlighted, theme = "l
           );
         })}
 
+        <ShowSelected selected={selected} markers={markers} />
         <InvalidateOnResize />
         <FitBounds towers={towers} userLocation={userLocation} />
       </MapContainer>

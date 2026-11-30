@@ -60,3 +60,21 @@ describe("beyondHorizon", () => {
     expect(beyondHorizon(200, undefined)).toBe(false);
   });
 });
+
+describe("power in watts", () => {
+  it("states a dBm power the way a licence does", async () => {
+    const { formatPowerWatts } = await import("./format");
+    expect(formatPowerWatts(60)).toBe("1 kW");
+    expect(formatPowerWatts(90)).toBe("1 MW");
+    expect(formatPowerWatts(47.85)).toBe("61 W");
+    expect(formatPowerWatts(null)).toBe("");
+    expect(formatPowerWatts(Number.NaN)).toBe("");
+  });
+
+  // A full-power UHF station: 87.5 dBm EIRP on the wire, licensed at 343 kW ERP.
+  it("takes the dipole's 2.15 dB off an EIRP to give the licensed ERP", async () => {
+    const { erpDbmFromEirp, formatPowerWatts } = await import("./format");
+    expect(formatPowerWatts(erpDbmFromEirp(87.5))).toBe("343 kW");
+    expect(formatPowerWatts(87.5)).toBe("562 kW");
+  });
+});

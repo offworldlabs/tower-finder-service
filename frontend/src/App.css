@@ -131,6 +131,28 @@
   margin-bottom: 24px;
 }
 
+/* Once there are results, the form and map stay at the top of the scrolling
+   body and the summary and table pass beneath, so a row far down the list can
+   still be found on the map. Only where the window is tall enough to leave
+   room for rows under it and wide enough for the two-column layout; anywhere
+   else the map scrolls with the page and a clicked row scrolls back to it
+   (TowerMap's ShowSelected). The ground and the padding are what the passing
+   content is hidden behind; the negative margin keeps the section where it
+   was before it had that padding. */
+@media (min-width: 901px) and (min-height: 860px) {
+  .top-section.pinned {
+    position: sticky;
+    /* A sticky box is held inside the scroller's padding, so 0 would park it
+       24px down with the passing rows showing above it. */
+    top: -24px;
+    z-index: 5;
+    margin-top: -24px;
+    margin-bottom: 0;
+    padding: 24px 0;
+    background: var(--bg-primary);
+  }
+}
+
 @media (max-width: 900px) {
   .top-section {
     grid-template-columns: 1fr;

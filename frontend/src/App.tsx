@@ -84,6 +84,9 @@ export default function App() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [highlighted, setHighlighted] = useState<Tower | null>(null);
+  // The tower a clicked row asked the map to centre on. `seq` changes on every
+  // click, so clicking the same row again after panning away re-centres.
+  const [selected, setSelected] = useState<{ tower: Tower; seq: number } | null>(null);
   // True once any search has been submitted: the URL is a share link from then
   // on, whether or not the search succeeded.
   const [searched, setSearched] = useState(false);
@@ -103,6 +106,7 @@ export default function App() {
     setError(null);
     setTowers([]);
     setQuery(null);
+    setSelected(null);
 
     try {
       const data = await fetchTowers(lat, lon, altitude, MAX_TOWERS, source, frequencies);
@@ -139,12 +143,13 @@ export default function App() {
       </header>
 
       <main className="app-body">
-        <div className="top-section">
+        <div className={towers.length > 0 ? "top-section pinned" : "top-section"}>
           <SearchForm onSearch={handleSearch} loading={loading} initial={shared.initial} />
           <TowerMap
             towers={towers}
             userLocation={query}
             highlighted={highlighted}
+            selected={selected}
             theme={theme}
           />
         </div>
@@ -170,7 +175,14 @@ export default function App() {
 
         <SummaryStrip towers={towers} query={query} share={share} />
 
-        {towers.length > 0 && <ResultsTable towers={towers} onHover={setHighlighted} />}
+        {towers.length > 0 && (
+          <ResultsTable
+            towers={towers}
+            onHover={setHighlighted}
+            selected={selected?.tower ?? null}
+            onSelect={(tower) => setSelected((prev) => ({ tower, seq: (prev?.seq ?? 0) + 1 }))}
+          />
+        )}
 
         {!loading && query && towers.length === 0 && (
           <div className="card no-results">
