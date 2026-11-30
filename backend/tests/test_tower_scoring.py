@@ -273,6 +273,153 @@ class TestScoreTowers:
         assert elapsed < 2.0, f"scoring 200 towers took {elapsed:.2f}s"
 
 
+# ── Other towers in the same channel ─────────────────────────────────────────
+
+_INTERFERENCE = replace(_PARAMS, interference_enabled=True)
+
+
+def _east_of_rx(km: float) -> float:
+    """Longitude `km` east of the receiver, in the model's flat-earth scaling."""
+    return _RX_LON + km / (111.2 * math.cos(math.radians(_RX_LAT)))
+
+
+def _weak_fm(**extra) -> dict:
+    """A 100 W-class FM station 60 km north: usable alone, the kind a neighbour buries."""
+    return _tower(callsign="WEAK", band="FM", freq_mhz=100.7, eirp_dbm=53.0, lat=_north_of_rx(60.0), **extra)
+
+
+def _strong_fm(freq_mhz: float, **extra) -> dict:
+    """A full-power FM station 5 km east of the receiver."""
+    return _tower(callsign="LOCAL", band="FM", freq_mhz=freq_mhz, eirp_dbm=75.0, lon=_east_of_rx(5.0), **extra)
+
+
+def _distant_fm(freq_mhz: float) -> dict:
+    """A low-power FM station 50 km east: enough to hurt a neighbour, not to erase it."""
+    return _tower(callsign="DISTANT", band="FM", freq_mhz=freq_mhz, eirp_dbm=45.0, lon=_east_of_rx(50.0))
+
+
+def _scored(towers: list[dict], params: ScoringParams) -> dict[str, dict]:
+    score_towers(towers, _RX_LAT, _RX_LON, params)
+    return {t["callsign"]: t for t in towers}
+
+
+class TestInterference:
+    """A tower is not alone on its channel. Another station's signal in it
+    cannot be cancelled, because the node holds no reference for that station,
+    so it is noise at whatever level the antenna hears it."""
+
+    def test_off_by_default_and_then_every_tower_is_scored_alone(self):
+        assert _PARAMS.interference_enabled is False
+        alone = _scored([_weak_fm()], _PARAMS)["WEAK"]
+        crowded = _scored([_weak_fm(), _strong_fm(100.7)], _PARAMS)["WEAK"]
+        assert crowded["expected_area_km2"] == alone["expected_area_km2"] > 0
+        assert crowded["best_azimuth_deg"] == alone["best_azimuth_deg"]
+        assert crowded["interference_db"] is None
+
+    def test_a_tower_with_its_channel_to_itself_loses_nothing(self):
+        alone_off = _scored([_weak_fm()], _PARAMS)["WEAK"]
+        alone_on = _scored([_weak_fm()], _INTERFERENCE)["WEAK"]
+        assert alone_on["expected_area_km2"] == alone_off["expected_area_km2"]
+        assert alone_on["interference_db"] == 0.0
+
+    def test_a_strong_station_on_the_same_channel_buries_a_weak_one(self):
+        alone = _scored([_weak_fm()], _INTERFERENCE)["WEAK"]
+        shared = _scored([_weak_fm(), _strong_fm(100.7)], _INTERFERENCE)
+        assert shared["WEAK"]["expected_area_km2"] < 0.1 * alone["expected_area_km2"]
+        assert shared["WEAK"]["interference_db"] > 30.0
+        # It cuts both ways, in proportion: the strong station hears the weak
+        # one as noise too, far below its own direct-path residue.
+        assert shared["LOCAL"]["interference_db"] < shared["WEAK"]["interference_db"]
+
+    def test_a_neighbouring_channel_costs_less_than_the_same_channel(self):
+        """200 kHz away the neighbour is 25 dB down in this channel, 400 kHz
+        away 35 dB: each step away must leave the weak tower more area."""
+        alone = _scored([_weak_fm()], _INTERFERENCE)["WEAK"]["expected_area_km2"]
+        areas = [
+            _scored([_weak_fm(), _distant_fm(freq)], _INTERFERENCE)["WEAK"]["expected_area_km2"]
+            for freq in (100.7, 100.9, 101.1)
+        ]
+        assert areas[0] < areas[1] < areas[2] < alone
+
+    def test_a_station_beyond_the_rejection_table_does_not_count(self):
+        alone = _scored([_weak_fm()], _INTERFERENCE)["WEAK"]
+        far_off = _scored([_weak_fm(), _strong_fm(101.3)], _INTERFERENCE)["WEAK"]
+        assert far_off["expected_area_km2"] == alone["expected_area_km2"]
+        assert far_off["interference_db"] == 0.0
+
+    def test_another_band_never_interferes(self):
+        tv = _tower(callsign="TV", band="UHF", freq_mhz=551.0, eirp_dbm=90.0, lon=_east_of_rx(5.0))
+        alone = _scored([_weak_fm()], _INTERFERENCE)["WEAK"]
+        mixed = _scored([_weak_fm(), tv], _INTERFERENCE)["WEAK"]
+        assert mixed["expected_area_km2"] == alone["expected_area_km2"]
+
+    def test_the_same_emission_listed_twice_is_not_its_own_interferer(self):
+        """A channel share the upstream did not merge: two callsigns, one
+        transmitter. Neither may be scored as noise under the other."""
+        twin = _tower(callsign="TWIN", band="FM", freq_mhz=100.7, eirp_dbm=53.0, lat=_north_of_rx(60.0))
+        both = _scored([_weak_fm(), twin], _INTERFERENCE)
+        alone = _scored([_weak_fm()], _INTERFERENCE)["WEAK"]
+        assert both["WEAK"]["expected_area_km2"] == alone["expected_area_km2"]
+        assert both["WEAK"]["interference_db"] == both["TWIN"]["interference_db"] == 0.0
+
+    def test_the_rejection_figures_come_from_the_params(self):
+        """A band with only a co-channel entry ignores its neighbours."""
+        co_channel_only = replace(
+            _INTERFERENCE, interference_bands={"FM": {"channel_mhz": 0.2, "rejection_db": (0.0,)}}
+        )
+        alone = _scored([_weak_fm()], co_channel_only)["WEAK"]
+        adjacent = _scored([_weak_fm(), _strong_fm(100.9)], co_channel_only)["WEAK"]
+        assert adjacent["expected_area_km2"] == alone["expected_area_km2"]
+
+    def test_the_antenna_can_turn_its_back_on_an_interferer(self):
+        """The interferer comes through the same Yagi. With it to the east, the
+        boresight that serves the weak tower best is not the one pointed east."""
+        shared = _scored([_weak_fm(), _distant_fm(100.9)], _INTERFERENCE)["WEAK"]
+        assert shared["expected_area_km2"] > 0
+        off_east = abs((shared["best_azimuth_deg"] - 90.0 + 180.0) % 360.0 - 180.0)
+        assert off_east > _PARAMS.yagi_hpbw_deg
+
+    def test_tv_channels_use_the_six_megahertz_raster(self):
+        weak = _tower(callsign="WEAK", freq_mhz=551.0, eirp_dbm=60.0, lat=_north_of_rx(60.0))
+        alone = _scored([dict(weak)], _INTERFERENCE)["WEAK"]
+        for freq, hurts in ((551.0, True), (557.0, True), (563.0, False)):
+            local = _tower(callsign="LOCAL", freq_mhz=freq, eirp_dbm=90.0, lon=_east_of_rx(5.0))
+            got = _scored([dict(weak), local], _INTERFERENCE)["WEAK"]
+            assert (got["interference_db"] > 0.0) is hurts, freq
+            assert (got["expected_area_km2"] < alone["expected_area_km2"]) is hurts, freq
+
+    def test_the_default_class_record_is_counted_against_the_raised_floor(self):
+        shared = _scored([_weak_fm(), _strong_fm(100.7)], _INTERFERENCE)["WEAK"]
+        narrowbody = shared["expected_detection_area"]["classes"]["narrowbody"]["area_km2"]
+        assert narrowbody == shared["expected_area_km2"]
+
+    def test_an_unscoreable_tower_neither_interferes_nor_gets_a_figure(self):
+        no_power = _tower(callsign="NOPOWER", band="FM", freq_mhz=100.7, eirp_dbm=None, lon=_east_of_rx(5.0))
+        alone = _scored([_weak_fm()], _INTERFERENCE)["WEAK"]
+        got = _scored([_weak_fm(), no_power], _INTERFERENCE)
+        assert got["WEAK"]["expected_area_km2"] == alone["expected_area_km2"]
+        assert got["NOPOWER"]["interference_db"] is None
+
+    def test_two_hundred_towers_still_score_inside_the_request(self):
+        rng = random.Random(3)
+        towers = [
+            _tower(
+                callsign=f"K{i:03d}",
+                band="FM",
+                freq_mhz=round(88.1 + 0.2 * rng.randrange(100), 1),
+                eirp_dbm=rng.uniform(40.0, 80.0),
+                lat=_RX_LAT + rng.uniform(-0.7, 0.7),
+                lon=_RX_LON + rng.uniform(-0.7, 0.7),
+            )
+            for i in range(200)
+        ]
+        started = time.perf_counter()
+        score_towers(towers, _RX_LAT, _RX_LON, _INTERFERENCE)
+        elapsed = time.perf_counter() - started
+        assert elapsed < 2.0, f"scoring 200 towers with interference took {elapsed:.2f}s"
+        assert all(math.isfinite(t["expected_area_km2"]) and math.isfinite(t["interference_db"]) for t in towers)
+
+
 # ── Per aircraft class ───────────────────────────────────────────────────────
 
 # RCS offsets in dB relative to a narrowbody, in the shape the calibration carries.

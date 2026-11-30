@@ -61,6 +61,33 @@
         "bw_hz": 6000000.0,
         "cpi_s": 0.5
       }
+    },
+    "interference": {
+      "enabled": false,
+      "bands": {
+        "FM": {
+          "channel_mhz": 0.2,
+          "rejection_db": [
+            0.0,
+            25.0,
+            35.0
+          ]
+        },
+        "VHF": {
+          "channel_mhz": 6.0,
+          "rejection_db": [
+            0.0,
+            47.0
+          ]
+        },
+        "UHF": {
+          "channel_mhz": 6.0,
+          "rejection_db": [
+            0.0,
+            47.0
+          ]
+        }
+      }
     }
   },
   "broadcast_bands": {

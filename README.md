@@ -89,10 +89,11 @@ swamps the surveillance channel and the geometry it offers is a sliver around
 the baseline. Area rises with distance to roughly 50 km and then falls away as
 path loss and the horizon take over.
 
-Four keys are added to every tower, and nothing that was there before
+Five keys are added to every tower, and nothing that was there before
 changed name, type or meaning: `expected_area_km2`, `best_azimuth_deg`,
-`horizon_km` and `expected_detection_area`, described next. The last is null on
-a tower the model cannot score.
+`horizon_km`, `expected_detection_area`, described next, and `interference_db`
+(see "Interference from other towers"). The last two are null on a tower the
+model cannot score.
 
 ### Detection area per aircraft class
 
@@ -231,6 +232,66 @@ The organisations in charge of the Copernicus programme by law or by delegation 
 This service is not endorsed by the European Union, ESA, DLR, Airbus or any
 other body in charge of the Copernicus programme.
 
+### Interference from other towers
+
+Off as shipped. Each tower is otherwise scored as if it had its channel to
+itself: the only noise is the receiver's own and the tower's own direct signal
+after cancellation. With `scoring.interference.enabled` true, every other tower
+of the search that reaches the channel is added to that floor:
+
+- **Same channel.** All of the other station's signal lands in the channel.
+  The node holds a reference for the tower it is using and none for anyone
+  else, so nothing cancels it.
+- **Neighbouring channels.** Its emission arrives less the band's
+  `rejection_db` for that many channels away, on the band's `channel_mhz`
+  raster. A station further away than the list is long does not count.
+
+The other tower's level is its direct signal worked out exactly as the scored
+tower's own direct path is (free space, the horizon or terrain loss, a measured
+override where there is one), through the same Yagi at each boresight. So the
+sweep can turn the antenna's back on an interferer, and `best_azimuth_deg`
+moves when that is worth more than the gain it costs. Two records on one
+channel within 1 km of each other are one emission listed twice and are not
+counted against each other.
+
+Every tower then carries `interference_db`: how far the others raise its noise
+floor at its boresight, in dB. It is null with the term off and on a tower the
+model cannot score. The default per-class record is counted against the raised
+floor; a fleet record is not, since its system constant was measured on nodes
+that already heard their neighbours.
+
+What it does in practice: a low-power station that shares its frequency with
+another, or sits one channel from a strong local, stops out-ranking a clean
+high-power channel. A tower with its channel to itself is untouched.
+
+Three things to know before switching it on:
+
+- The shipped `rejection_db` figures are the FCC's emission limits, not
+  measurements: 25 dB and 35 dB for FM one and two channels away (47 CFR
+  73.317), 47 dB for a TV channel's neighbour (the FCC's DTV emission mask
+  in the first 500 kHz past the channel edge). They are the most a compliant transmitter may leak,
+  so the term overstates a clean one. A band with `"rejection_db": [0]` counts
+  the same channel only.
+- The interferer's path is free space, as the model's own direct path is. The
+  terrestrial loss `received_power_dbm` now carries is not applied to either,
+  so a distant ground-path interferer is overstated too.
+- Only the towers of the search are known. A strong station outside the search
+  radius, and anything that is not a broadcast tower, is not counted, and
+  neither is the receiver's own dynamic range under a strong signal elsewhere
+  in its passband.
+
+```json
+"scoring": {
+  "interference": {
+    "enabled": true,
+    "bands": {"FM": {"channel_mhz": 0.2, "rejection_db": [0, 25, 35]}}
+  }
+}
+```
+
+A band the section leaves out keeps its shipped figures, and an overlay
+written before the section existed keeps scoring each tower alone.
+
 ### Diversity ordering
 
 A node tunes one centre frequency at a time, and its Auto-Calibrate tries at
@@ -310,8 +371,10 @@ Config, all optional, all in `tower_config.json`:
 - `scoring` holds the model's knobs: `cancellation_db`, `target_rcs_m2`,
   `snr_min_db`, `max_bistatic_angle_deg`, `target_alt_km`, `rx_height_m`,
   `grid_km`, `max_range_km`, `n_azimuths`, `yagi_hpbw_deg`,
-  `yagi_front_to_back_db`, `noise_figure_db` and `band_params`
-  (`bw_hz` / `cpi_s` per band). The receiver antenna gain is not among them: it
+  `yagi_front_to_back_db`, `noise_figure_db`, `band_params`
+  (`bw_hz` / `cpi_s` per band) and `interference` (`enabled`, and
+  `channel_mhz` / `rejection_db` per band under `bands`; see "Interference from
+  other towers"). The receiver antenna gain is not among them: it
   comes from `receiver.rx_antenna_gain_dbi`, so the model and the link budget
   cannot disagree about the antenna.
 
