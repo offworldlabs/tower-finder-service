@@ -760,6 +760,23 @@ class TestRankingDiagnostics:
 
         assert r.json()["query"]["ranking"] == "expected_area"
 
+    def test_interference_is_null_until_it_is_switched_on(self, client):
+        """``interference_db`` is on every tower either way: null says the term
+        did not run, a number says how far the other towers raised the floor."""
+        from dataclasses import replace
+
+        from services import tower_ranking
+
+        query = f"lat={self._LAT}&lon={self._LON}&source=us"
+        off = get_towers(client, query, self._SYSTEMS).json()["towers"]
+        assert off and all(t["interference_db"] is None for t in off)
+
+        tower_ranking.SCORING_PARAMS = replace(tower_ranking.SCORING_PARAMS, interference_enabled=True)
+        on = get_towers(client, query, self._SYSTEMS).json()["towers"]
+        assert all(isinstance(t["interference_db"], float) for t in on)
+        # MAST1 and MAST2 are one channel apart on one mast.
+        assert {t["callsign"] for t in on if t["interference_db"] > 0} >= {"MAST1", "MAST2"}
+
     def test_post_names_the_ordering_and_the_calibration(self, client):
         payload = {"lat": self._LAT, "lon": self._LON, "source": "us", "measurements": self._measurements()}
 

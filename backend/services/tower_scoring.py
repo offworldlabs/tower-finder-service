@@ -17,6 +17,10 @@ The terms, per 2 km cell of a disk around the receiver:
   * noise floor: kTB with the receiver noise figure, raised by the direct-path
     signal that survives ``cancellation_db`` of ECA/CLEAN suppression, which is
     what makes a near tower expensive;
+  * optionally (``interference_enabled``, off as shipped) the other towers of
+    the search: one on the same channel, or a neighbouring one, puts its own
+    signal into this tower's channel, where no reference exists to cancel it,
+    so it joins the noise floor at whatever level the antenna hears it;
   * processing gain ``B * T`` for the band's bandwidth and CPI, which is why a
     6 MHz TV channel buys ~18 dB over an FM carrier;
   * a radio-horizon check the plain FSPL model lacks: beyond the 4/3-earth
@@ -109,6 +113,29 @@ DEFAULT_BAND_PARAMS: dict[str, dict[str, float]] = {
 # a placeholder that shifts nothing is honest, an invented number is not.
 DEFAULT_BAND_OFFSET_DB: dict[str, float] = {"VHF": 0.0, "UHF": 0.0, "FM": 0.0}
 
+# Co- and adjacent-channel interference, per band: the channel raster, and how
+# far below its own power another station's emission sits in this tower's
+# channel, indexed by how many channels away that station is. Index 0 is the
+# same channel: all of it lands. A station further away than the list is long
+# does not count at all.
+#
+# The adjacent-channel figures are the FCC's emission limits, not fitted
+# values, so they are the most a compliant transmitter may leak and the term
+# overstates a clean one: 25 dB and 35 dB are 47 CFR 73.317(b) and (c) for an
+# FM station (120-240 kHz and 240-600 kHz from the carrier), 47 dB is the FCC's
+# DTV emission mask in the first 500 kHz past the channel edge. They stand in
+# until fleet data says better, which is one reason the term ships switched off.
+DEFAULT_INTERFERENCE_BANDS: dict[str, dict[str, object]] = {
+    "FM": {"channel_mhz": 0.2, "rejection_db": (0.0, 25.0, 35.0)},
+    "VHF": {"channel_mhz": 6.0, "rejection_db": (0.0, 47.0)},
+    "UHF": {"channel_mhz": 6.0, "rejection_db": (0.0, 47.0)},
+}
+
+# Two records on one channel this close together are one emission listed twice
+# (a channel share the upstream did not merge), not a station and its
+# interferer. The diversity pass draws its site boundary at the same distance.
+_SAME_EMITTER_KM = 1.0
+
 DEFAULT_RX_HEIGHT_M = 10.0
 
 # Floor for any range that goes into a log. Every R here already carries the
@@ -154,6 +181,13 @@ class ScoringParams:
         default_factory=lambda: {band: dict(p) for band, p in DEFAULT_BAND_PARAMS.items()}
     )
     band_offset_db: dict[str, float] = field(default_factory=lambda: dict(DEFAULT_BAND_OFFSET_DB))
+    # Whether the other towers of a search raise each tower's noise floor (see
+    # DEFAULT_INTERFERENCE_BANDS). Off, every tower is scored alone, exactly as
+    # before the term existed.
+    interference_enabled: bool = False
+    interference_bands: dict[str, dict[str, object]] = field(
+        default_factory=lambda: {band: dict(p) for band, p in DEFAULT_INTERFERENCE_BANDS.items()}
+    )
 
 
 class TowerScore(NamedTuple):
@@ -317,6 +351,39 @@ class _TowerModel(NamedTuple):
     eirp_eff: float
     lam_m: float
     hloss_db: float
+    # dB the other towers raise the noise floor by at the best row; 0.0 when
+    # none was passed in.
+    interference_db: float = 0.0
+
+
+def _direct_path(
+    tower_x_km: float,
+    tower_y_km: float,
+    eirp_eff: float,
+    freq_mhz: float,
+    antenna_height_m: float,
+    params: ScoringParams,
+    direct_power_dbm_override: float | None,
+    terrain: TowerTerrain | None,
+) -> tuple[float, float, float]:
+    """A tower's direct signal at an isotropic antenna, in dBm, with its path loss term and bearing.
+
+    One function because two terms need the same number: the tower's own
+    direct path, which survives cancellation into its noise floor, and the
+    same tower heard as another tower's interferer.
+    """
+    d_tower_km = math.hypot(tower_x_km, tower_y_km)
+    tower_bearing_deg = math.degrees(math.atan2(tower_x_km, tower_y_km)) % 360.0
+    if terrain is None:
+        hloss_db = horizon_loss_db(d_tower_km, antenna_height_m, params.rx_height_m)
+    else:
+        hloss_db = terrain.loss_db
+
+    if direct_power_dbm_override is None:
+        direct_iso_dbm = eirp_eff - fspl_db(max(d_tower_km, _MIN_DIRECT_KM), freq_mhz) - hloss_db
+    else:
+        direct_iso_dbm = float(direct_power_dbm_override)
+    return direct_iso_dbm, hloss_db, tower_bearing_deg
 
 
 def _evaluate_tower(
@@ -330,8 +397,14 @@ def _evaluate_tower(
     grid: CellGrid,
     direct_power_dbm_override: float | None,
     terrain: TowerTerrain | None,
+    interference_mw: np.ndarray | None = None,
 ) -> _TowerModel:
-    """The model for one tower, shared by the ranking area and the class figures."""
+    """The model for one tower, shared by the ranking area and the class figures.
+
+    ``interference_mw`` is what the other towers put into this tower's channel
+    at the receiver, in mW, one value per boresight (see ``_interference_mw``).
+    None scores the tower alone.
+    """
     bp = params.band_params[band]
     bw_hz = float(bp["bw_hz"])
     cpi_s = float(bp["cpi_s"])
@@ -342,17 +415,9 @@ def _evaluate_tower(
     gproc_db = 10 * math.log10(bw_hz * cpi_s)
     const_db = 10 * math.log10(lam_m**2 * params.target_rcs_m2 / (4 * math.pi) ** 3)
 
-    d_tower_km = math.hypot(tower_x_km, tower_y_km)
-    tower_bearing_deg = math.degrees(math.atan2(tower_x_km, tower_y_km)) % 360.0
-    if terrain is None:
-        hloss_db = horizon_loss_db(d_tower_km, antenna_height_m, params.rx_height_m)
-    else:
-        hloss_db = terrain.loss_db
-
-    if direct_power_dbm_override is None:
-        direct_iso_dbm = eirp_eff - fspl_db(max(d_tower_km, _MIN_DIRECT_KM), freq_mhz) - hloss_db
-    else:
-        direct_iso_dbm = float(direct_power_dbm_override)
+    direct_iso_dbm, hloss_db, tower_bearing_deg = _direct_path(
+        tower_x_km, tower_y_km, eirp_eff, freq_mhz, antenna_height_m, params, direct_power_dbm_override, terrain
+    )
 
     if grid.x_km.size == 0:
         score = TowerScore(0.0, 0.0, round(radio_horizon_km(antenna_height_m, params.rx_height_m), 1))
@@ -386,6 +451,13 @@ def _evaluate_tower(
         - params.cancellation_db
     )
     n_eff_dbm = 10 * np.log10(10 ** (noise_dbm / 10) + 10 ** (dpi_dbm / 10))
+    interference_rise_db = np.zeros_like(n_eff_dbm)
+    if interference_mw is not None:
+        # Uncancelled, unlike the tower's own direct path: there is a reference
+        # channel for the tower being scored and none for anyone else.
+        n_alone_dbm = n_eff_dbm
+        n_eff_dbm = 10 * np.log10(10 ** (n_alone_dbm / 10) + interference_mw)
+        interference_rise_db = n_eff_dbm - n_alone_dbm
 
     # Detection test, rearranged so the only (azimuth x cell) array is the one
     # comparison: pattern + base >= threshold(azimuth).
@@ -411,7 +483,59 @@ def _evaluate_tower(
         eirp_eff,
         lam_m,
         hloss_db,
+        float(interference_rise_db[best]),
     )
+
+
+def _interference_mw(
+    entries: list[tuple[float, float, float, float, str, float, float | None, TowerTerrain | None]],
+    params: ScoringParams,
+    grid: CellGrid,
+) -> list[np.ndarray]:
+    """For each tower, what the others put into its channel: mW at the receiver, per boresight.
+
+    ``entries`` holds one tuple per tower: x and y in km, EIRP in dBm, frequency
+    in MHz, band, antenna height in m, the direct-power override and the
+    terrain. Each tower's direct signal is worked out exactly as its own
+    direct-path term works it out (``_direct_path``), through the receive
+    antenna at each boresight, then counted against every other tower whose
+    channel it reaches, less that band's rejection for the channel offset.
+
+    Only the towers of this search are known, so a strong station outside the
+    search radius is not counted, and neither is anything that is not a
+    broadcast tower.
+    """
+    n = len(entries)
+    power_mw = np.zeros((n, grid.azimuths_deg.size))
+    for i, (x_km, y_km, eirp, freq_mhz, band, height_m, override, terrain) in enumerate(entries):
+        eirp_eff = eirp + float(params.band_offset_db.get(band, 0.0))
+        direct_iso_dbm, _, bearing_deg = _direct_path(
+            x_km, y_km, eirp_eff, freq_mhz, height_m, params, override, terrain
+        )
+        pattern_db = _yagi_pattern_db(
+            bearing_deg - grid.azimuths_deg, params.yagi_hpbw_deg, params.yagi_front_to_back_db
+        )
+        power_mw[i] = 10 ** ((direct_iso_dbm + params.rx_gain_dbi + pattern_db) / 10)
+
+    xy_km = np.array([(e[0], e[1]) for e in entries])
+    freqs_mhz = np.array([e[3] for e in entries])
+    out = []
+    for i, entry in enumerate(entries):
+        band_cfg = params.interference_bands.get(entry[4])
+        if not band_cfg:
+            out.append(np.zeros(grid.azimuths_deg.size))
+            continue
+        rejection_db = np.asarray(band_cfg["rejection_db"], dtype=float)
+        # Half up, so a station exactly half a channel away counts as the
+        # nearer channel's neighbour on both sides alike.
+        offset = np.floor(np.abs(freqs_mhz - freqs_mhz[i]) / float(band_cfg["channel_mhz"]) + 0.5).astype(int)
+        reaches = offset < rejection_db.size
+        reaches[i] = False
+        same_emitter = (offset == 0) & (np.hypot(*(xy_km - xy_km[i]).T) < _SAME_EMITTER_KM)
+        reaches &= ~same_emitter
+        weight = np.where(reaches, 10 ** (-rejection_db[np.minimum(offset, rejection_db.size - 1)] / 10), 0.0)
+        out.append(weight @ power_mw)
+    return out
 
 
 def expected_detection_area(
@@ -425,6 +549,7 @@ def expected_detection_area(
     grid: CellGrid | None = None,
     direct_power_dbm_override: float | None = None,
     terrain: TowerTerrain | None = None,
+    interference_mw: np.ndarray | None = None,
 ) -> TowerScore:
     """Detection area and best boresight for one tower, in km^2 and degrees.
 
@@ -435,7 +560,9 @@ def expected_detection_area(
     changes the noise floor, not the target path: the energy that reaches the
     target is still the licensed EIRP. ``terrain``, on ``grid``'s cells, swaps
     the smooth earth for the tiles: only visible cells count, and its loss
-    stands where ``horizon_loss_db`` would.
+    stands where ``horizon_loss_db`` would. ``interference_mw`` is what other
+    towers put into this one's channel, per boresight of ``grid``; a tower on
+    its own has none, which is the default.
     """
     if grid is None:
         grid = cell_grid_for(params)
@@ -450,6 +577,7 @@ def expected_detection_area(
         grid,
         direct_power_dbm_override,
         terrain,
+        interference_mw,
     ).score
 
 
@@ -746,9 +874,9 @@ def score_towers(
     calibration: Mapping | None = None,
     rx_descriptors: Mapping[str, object] | None = None,
 ) -> None:
-    """Stamp ``expected_area_km2``, ``best_azimuth_deg``, ``horizon_km`` and ``expected_detection_area`` in place.
+    """Stamp ``expected_area_km2``, ``best_azimuth_deg``, ``horizon_km``, ``expected_detection_area`` and ``interference_db`` in place.
 
-    Every tower gets all four keys, always: the fields are part of the
+    Every tower gets all five keys, always: the fields are part of the
     response contract, and a tower the model cannot score (unknown band,
     no EIRP) carries 0.0 and a null ``expected_detection_area`` rather than a
     missing key the sort would then have to guess at. They are written before
@@ -767,6 +895,16 @@ def score_towers(
 
     A per-tower ``direct_power_dbm_override`` is honoured if present — phase 2
     will set it from a measured direct path.
+
+    With ``params.interference_enabled`` the towers are no longer scored one
+    at a time: each tower's noise floor also carries what the other scoreable
+    towers of this call put into its channel (``_interference_mw``), so the
+    answer for one tower depends on which others were passed in with it.
+    ``interference_db`` is then how far that raised the tower's noise floor at
+    its boresight, in dB, and the default per-class record is counted against
+    the raised floor too. A fleet record is not: its system constant was
+    measured on nodes that already heard their neighbours. With the term off,
+    ``interference_db`` is null and nothing else changes.
 
     Terrain comes from the GLO-30 tiles in ``dem_dir()``, for the whole query
     or not at all, so one answer never ranks towers on two models. It is used
@@ -791,6 +929,7 @@ def score_towers(
         tower["best_azimuth_deg"] = 0.0
         tower["horizon_km"] = 0.0
         tower["expected_detection_area"] = None
+        tower["interference_db"] = None
 
     if not towers:
         return
@@ -824,17 +963,42 @@ def score_towers(
 
     terrains = _query_terrain(rx_lat, rx_lon, scored, params, grid) if scored else None
 
-    for i, (tower, height_m) in enumerate(scored):
-        eirp = tower["eirp_dbm"]
-        terrain = None if terrains is None else terrains[i]
+    positions = []
+    for tower, _ in scored:
         # Wrapped, not a bare subtraction: a receiver just east of the
         # antimeridian and a tower just west of it are 20 km apart, not 40000.
         dlon = (float(tower["longitude"]) - rx_lon + 180.0) % 360.0 - 180.0
-        x_km = dlon * KM_PER_DEG * cos_lat
-        y_km = (float(tower["latitude"]) - rx_lat) * KM_PER_DEG
+        positions.append((dlon * KM_PER_DEG * cos_lat, (float(tower["latitude"]) - rx_lat) * KM_PER_DEG))
+
+    interference = None
+    if params.interference_enabled and scored:
+        interference = _interference_mw(
+            [
+                (
+                    x_km,
+                    y_km,
+                    float(tower["eirp_dbm"]),
+                    float(tower["frequency_mhz"]),
+                    tower["band"],
+                    height_m,
+                    tower.get("direct_power_dbm_override"),
+                    None if terrains is None else terrains[i],
+                )
+                for i, ((tower, height_m), (x_km, y_km)) in enumerate(zip(scored, positions, strict=True))
+            ],
+            params,
+            grid,
+        )
+
+    for i, (tower, height_m) in enumerate(scored):
+        eirp = tower["eirp_dbm"]
+        terrain = None if terrains is None else terrains[i]
+        x_km, y_km = positions[i]
+        interference_mw = None if interference is None else interference[i]
 
         args = (x_km, y_km, float(eirp), float(tower["frequency_mhz"]), tower["band"], height_m, params)
         direct_power_dbm_override = tower.get("direct_power_dbm_override")
+        interference_db = None
         try:
             fleet = None
             if calibration is not None:
@@ -856,8 +1020,10 @@ def score_towers(
                     float(calibration["processing_gain_db"]),
                     float(licensed_dbm),
                 )
-            model = _evaluate_tower(*args, grid, direct_power_dbm_override, terrain)
+            model = _evaluate_tower(*args, grid, direct_power_dbm_override, terrain, interference_mw)
             score = model.score
+            if interference_mw is not None:
+                interference_db = round(model.interference_db, 1)
             if fleet is None:
                 classes = _class_figures(model, grid, offsets, None, model.countable)
             else:
@@ -882,18 +1048,21 @@ def score_towers(
                 grid=grid,
                 direct_power_dbm_override=direct_power_dbm_override,
                 terrain=terrain,
+                interference_mw=interference_mw,
             )
             record = None
         tower["expected_area_km2"] = score.expected_area_km2
         tower["best_azimuth_deg"] = score.best_azimuth_deg
         tower["horizon_km"] = score.horizon_km
         tower["expected_detection_area"] = record
+        tower["interference_db"] = interference_db
 
 
 __all__ = [
     "DEFAULT_ANTENNA_HEIGHT_M",
     "DEFAULT_BAND_OFFSET_DB",
     "DEFAULT_BAND_PARAMS",
+    "DEFAULT_INTERFERENCE_BANDS",
     "DEFAULT_RX_HEIGHT_M",
     "CellGrid",
     "FleetPrediction",

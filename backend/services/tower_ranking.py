@@ -13,6 +13,7 @@ from services.fleet_calibration import CALIBRATION_FILENAME, HARDWARE_TERMS, loa
 from services.tower_scoring import (
     DEFAULT_BAND_OFFSET_DB,
     DEFAULT_BAND_PARAMS,
+    DEFAULT_INTERFERENCE_BANDS,
     ScoringParams,
     score_towers,
 )
@@ -270,6 +271,53 @@ def _validate_scoring(scoring: dict) -> str | None:
                 if not _is_number(params[key]) or params[key] <= 0:
                     return f"scoring.band_params.{band}.{key} must be a positive number, got {params[key]!r}"
 
+    return _validate_interference(scoring.get("interference"))
+
+
+# Longest scoring.interference rejection list accepted. Each entry is one more
+# channel either side that a tower is checked against; a handful covers any
+# emission mask, and the cap keeps a typo from pairing every tower with every
+# other one in the band.
+_MAX_INTERFERENCE_CHANNELS = 8
+
+
+def _validate_interference(interference) -> str | None:
+    """Return an error message if the `scoring.interference` section is unusable, else None.
+
+    The scorer divides by channel_mhz and indexes rejection_db by a channel
+    offset, for every pair of towers in a search, so a zero raster or an empty
+    list has to stop here rather than raise inside numpy on each request.
+    """
+    if interference is None:
+        return None
+    if not isinstance(interference, dict):
+        return f"scoring.interference must be an object, got {type(interference).__name__}"
+    if "enabled" in interference and not isinstance(interference["enabled"], bool):
+        return f"scoring.interference.enabled must be true or false, got {interference['enabled']!r}"
+
+    bands = interference.get("bands")
+    if bands is None:
+        return None
+    if not isinstance(bands, dict):
+        return f"scoring.interference.bands must be an object, got {type(bands).__name__}"
+    for band, entry in bands.items():
+        where = f"scoring.interference.bands.{band}"
+        if not isinstance(entry, dict):
+            return f"{where} must be an object, got {type(entry).__name__}"
+        for key in ("channel_mhz", "rejection_db"):
+            if key not in entry:
+                return f"{where} is missing {key}"
+        if not _is_number(entry["channel_mhz"]) or entry["channel_mhz"] <= 0:
+            return f"{where}.channel_mhz must be a positive number, got {entry['channel_mhz']!r}"
+        rejection = entry["rejection_db"]
+        if not isinstance(rejection, list) or not 1 <= len(rejection) <= _MAX_INTERFERENCE_CHANNELS:
+            return (
+                f"{where}.rejection_db must be a list of 1 to {_MAX_INTERFERENCE_CHANNELS} numbers, got {rejection!r}"
+            )
+        # Negative would be gain: a neighbour arriving stronger in this channel
+        # than in its own.
+        if not all(_is_number(value) and value >= 0 for value in rejection):
+            return f"{where}.rejection_db must hold numbers of 0 or more, got {rejection!r}"
     return None
 
 
@@ -575,7 +623,23 @@ def apply_config(cfg: dict) -> None:
     # rx_gain_dbi is deliberately not settable here: the scoring model and the
     # FSPL link budget must use the same receiver antenna, and that lives in
     # receiver.rx_antenna_gain_dbi. _scoring_params() folds it in at call time.
-    scoring_params = ScoringParams(band_params=band_params, **scoring_knobs)
+    # Off unless the section says otherwise, so an overlay written before the
+    # term existed keeps scoring each tower alone. A band the section does not
+    # list keeps its shipped figures; the lists are copied like band_params.
+    interference_cfg = scoring_cfg.get("interference", {})
+    interference_bands = {
+        band: {
+            "channel_mhz": float(entry["channel_mhz"]),
+            "rejection_db": tuple(float(v) for v in entry["rejection_db"]),
+        }
+        for band, entry in {**DEFAULT_INTERFERENCE_BANDS, **interference_cfg.get("bands", {})}.items()
+    }
+    scoring_params = ScoringParams(
+        band_params=band_params,
+        interference_enabled=bool(interference_cfg.get("enabled", False)),
+        interference_bands=interference_bands,
+        **scoring_knobs,
+    )
 
     search = cfg.get("search", {})
     radius_km = search.get("default_radius_km", 80)
@@ -1535,8 +1599,10 @@ def process_and_rank(
 
     # After the measured filter, not before it: scoring is the most expensive
     # step here and towers the SDR cannot see are about to be discarded.
-    # score_towers() is per-tower, so the saving is real, and it never reads
-    # one tower to score another.
+    # score_towers() is per-tower, so the saving is real. With
+    # scoring.interference on it does read the other towers to score one, and
+    # on a measured search those are then the towers the SDR heard: one it
+    # could not hear is not much of an interferer.
     try:
         calibration = load_calibration(_CALIBRATION_PATH)
     except Exception as exc:
@@ -1564,6 +1630,7 @@ def process_and_rank(
             t.setdefault("best_azimuth_deg", 0.0)
             t.setdefault("horizon_km", 0.0)
             t.setdefault("expected_detection_area", None)
+            t.setdefault("interference_db", None)
     finally:
         for t in towers:
             t.pop("_fleet_descriptors", None)

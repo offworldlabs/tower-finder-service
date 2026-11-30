@@ -341,6 +341,31 @@ class TestValidateScoringSection:
     def test_band_params_must_be_objects(self):
         assert tower_ranking.validate_config({"scoring": {"band_params": {"FM": 6e6}}}) is not None
 
+    @pytest.mark.parametrize(
+        "interference",
+        [
+            [True],
+            {"enabled": "yes"},
+            {"bands": ["FM"]},
+            {"bands": {"FM": 0.2}},
+            {"bands": {"FM": {"channel_mhz": 0.2}}},
+            {"bands": {"FM": {"rejection_db": [0]}}},
+            # The scorer divides by the raster and indexes the list.
+            {"bands": {"FM": {"channel_mhz": 0, "rejection_db": [0]}}},
+            {"bands": {"FM": {"channel_mhz": 0.2, "rejection_db": []}}},
+            {"bands": {"FM": {"channel_mhz": 0.2, "rejection_db": 25}}},
+            {"bands": {"FM": {"channel_mhz": 0.2, "rejection_db": [0, "25"]}}},
+            {"bands": {"FM": {"channel_mhz": 0.2, "rejection_db": [0, -25]}}},
+            {"bands": {"FM": {"channel_mhz": 0.2, "rejection_db": [0] * 9}}},
+        ],
+    )
+    def test_an_unusable_interference_section_is_rejected(self, interference):
+        assert tower_ranking.validate_config({"scoring": {"interference": interference}}) is not None
+
+    def test_a_partial_interference_section_is_valid(self):
+        assert tower_ranking.validate_config({"scoring": {"interference": {}}}) is None
+        assert tower_ranking.validate_config({"scoring": {"interference": {"enabled": True}}}) is None
+
 
 class TestValidateBandOffsets:
     def test_absent_is_valid(self):
@@ -578,7 +603,26 @@ class TestApplyConfig:
         from_code = tower_ranking.SCORING_PARAMS
 
         assert from_file == from_code
-        assert set(shipped["scoring"]) == set(tower_ranking._SCORING_PARAM_KEYS) | {"band_params"}
+        assert set(shipped["scoring"]) == set(tower_ranking._SCORING_PARAM_KEYS) | {"band_params", "interference"}
+
+    def test_interference_ships_switched_off(self, restore_config):
+        """It changes the order for every node, so it is a decision, not a default."""
+        tower_ranking.apply_config(_shipped_default())
+        assert tower_ranking.SCORING_PARAMS.interference_enabled is False
+
+    def test_interference_section_reaches_the_scorer(self, restore_config):
+        tower_ranking.apply_config(
+            {
+                "scoring": {
+                    "interference": {"enabled": True, "bands": {"FM": {"channel_mhz": 0.2, "rejection_db": [0, 30]}}}
+                }
+            }
+        )
+        params = tower_ranking._scoring_params()
+        assert params.interference_enabled is True
+        assert params.interference_bands["FM"] == {"channel_mhz": 0.2, "rejection_db": (0.0, 30.0)}
+        # A band the section leaves out keeps the shipped figures.
+        assert params.interference_bands["UHF"]["rejection_db"] == (0.0, 47.0)
 
 
 class TestShippedRanking:
