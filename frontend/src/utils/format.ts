@@ -47,3 +47,29 @@ export function beyondHorizon(distanceKm: number, horizonKm: number | null | und
   if (horizonKm == null || !Number.isFinite(horizonKm) || !Number.isFinite(distanceKm)) return false;
   return distanceKm > horizonKm;
 }
+
+/** dB a half-wave dipole gains over an isotropic radiator: EIRP = ERP + 2.15 dB. */
+export const DIPOLE_GAIN_DBI = 2.15;
+
+/**
+ * ERP in dBm for an EIRP in dBm. The two describe one radiated signal against
+ * two reference antennas, so the conversion is the fixed dipole gain and
+ * nothing about the station.
+ */
+export function erpDbmFromEirp(eirpDbm: number): number {
+  return eirpDbm - DIPOLE_GAIN_DBI;
+}
+
+/**
+ * A power in dBm as the watts figure a licence quotes, to three significant
+ * figures: 85.35 → "343 kW", 47.85 → "61 W", 95 → "3.16 MW". "" for a value
+ * that is not a number, so a missing power leaves a blank cell.
+ */
+export function formatPowerWatts(dbm: number | null | undefined): string {
+  if (dbm == null || !Number.isFinite(dbm)) return "";
+  const watts = 10 ** ((dbm - 30) / 10);
+  const [scaled, unit] =
+    watts >= 1e6 ? [watts / 1e6, "MW"] : watts >= 1e3 ? [watts / 1e3, "kW"] : [watts, "W"];
+  // Number() drops the trailing zeros toPrecision pads with ("62.0" → "62").
+  return `${Number(scaled.toPrecision(3))} ${unit}`;
+}

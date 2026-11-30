@@ -237,6 +237,129 @@ describe("App", () => {
     expect(screen.getByRole("cell", { name: "WBZ" })).toBeInTheDocument();
   });
 
+  describe("results table", () => {
+    const QUERY = {
+      latitude: 42.38708028093612,
+      longitude: -71.24905416622781,
+      altitude_m: 43,
+      radius_km: 80,
+      source: "us",
+    };
+    const TOWERS = [
+      { ...WALTHAM_TOWER, rank: 1, callsign: "WGBH", frequency_mhz: 89.7, eirp_dbm: 78 },
+      { ...WALTHAM_TOWER, rank: 2, callsign: "WBZ", frequency_mhz: 96.1, eirp_dbm: 87.5 },
+      { ...WALTHAM_TOWER, rank: 3, callsign: "WCVB", frequency_mhz: 98.5, eirp_dbm: 60 },
+    ];
+
+    async function searchFor(towers: unknown[]) {
+      mockApi({ status: 200, body: { towers, query: QUERY, count: towers.length } });
+      const user = userEvent.setup();
+      renderApp();
+      await search(user);
+      await waitFor(() => expect(document.querySelectorAll("tbody tr")).toHaveLength(towers.length));
+      return user;
+    }
+
+    const callsigns = () =>
+      [...document.querySelectorAll("tbody .callsign")].map((cell) => cell.textContent);
+
+    it("leads with what to pick and what it is, and leaves where it stands to the map", async () => {
+      await searchFor(TOWERS);
+      // Minus the sort arrow the active heading carries.
+      const headings = [...document.querySelectorAll("thead th")].map((th) =>
+        th.textContent?.replace(/[\u25B2\u25BC]/g, "").trim(),
+      );
+      expect(headings).toEqual([
+        "#",
+        "Rank Tier",
+        "Callsign",
+        "Freq (MHz)",
+        "Band",
+        "Detect Area (km²)",
+        "EIRP",
+        "ERP",
+        "Rx Power",
+        "Point",
+        "Location",
+        "Lat",
+        "Long",
+        "Altitude (m)",
+        "Ant. Height (m)",
+        "Distance",
+        "Bearing",
+      ]);
+      // The cells follow the headings: the second is the tier, the third the callsign.
+      const cells = document.querySelectorAll("tbody tr:first-child td");
+      expect(cells[1]).toHaveClass("tier");
+      expect(cells[2]).toHaveClass("callsign");
+      expect(cells[5]).toHaveClass("detect-area");
+    });
+
+    it("sorts alphabetically by callsign, and back again", async () => {
+      const user = await searchFor(TOWERS);
+      expect(callsigns()).toEqual(["WGBH", "WBZ", "WCVB"]);
+
+      await user.click(screen.getByRole("button", { name: "Callsign" }));
+      expect(callsigns()).toEqual(["WBZ", "WCVB", "WGBH"]);
+      expect(screen.getByRole("columnheader", { name: "Callsign" })).toHaveAttribute(
+        "aria-sort",
+        "ascending",
+      );
+
+      await user.click(screen.getByRole("button", { name: "Callsign" }));
+      expect(callsigns()).toEqual(["WGBH", "WCVB", "WBZ"]);
+    });
+
+    it("sorts by size, largest first, and keeps each tower's own rank", async () => {
+      const user = await searchFor(TOWERS);
+
+      await user.click(screen.getByRole("button", { name: "EIRP" }));
+      expect(callsigns()).toEqual(["WBZ", "WGBH", "WCVB"]);
+      // The rank badge is the server's rank, not the row's position.
+      expect([...document.querySelectorAll("tbody .rank-badge")].map((b) => b.textContent)).toEqual([
+        "2",
+        "1",
+        "3",
+      ]);
+    });
+
+    it("shows the licensed ERP in watts beside the EIRP", async () => {
+      await searchFor(TOWERS);
+      const row = document.querySelectorAll("tbody tr")[1];
+      // 87.5 dBm EIRP is 343 kW ERP: the dipole's 2.15 dB less.
+      expect(row).toHaveTextContent("87.5 dBm");
+      expect(row.querySelector(".erp")).toHaveTextContent("343 kW");
+    });
+
+    it("says the figures are estimates, then defines EIRP and ERP, under the table", async () => {
+      await searchFor(TOWERS);
+      const disclaimer = document.querySelector(".results-disclaimer");
+      expect(disclaimer).toHaveTextContent(/estimate/);
+      expect(disclaimer).toHaveTextContent(/terrain, weather/);
+      const notes = document.querySelector(".results-notes");
+      // The disclaimer leads: it qualifies both definitions.
+      expect(disclaimer?.compareDocumentPosition(notes!)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+      expect([...notes!.querySelectorAll("dt")].map((dt) => dt.textContent)).toEqual(["EIRP", "ERP"]);
+      expect(notes).toHaveTextContent(/Effective isotropic radiated power/);
+      expect(notes).toHaveTextContent(/Effective radiated power/);
+      expect(notes).toHaveTextContent(/1\.64/);
+    });
+
+    it("marks the row whose tower was sent to the map, by click or keyboard", async () => {
+      const user = await searchFor(TOWERS);
+      const rows = document.querySelectorAll<HTMLElement>("tbody tr");
+
+      await user.click(rows[1]);
+      expect(rows[1]).toHaveAttribute("aria-selected", "true");
+      expect(rows[0]).toHaveAttribute("aria-selected", "false");
+
+      rows[2].focus();
+      await user.keyboard("{Enter}");
+      expect(rows[2]).toHaveAttribute("aria-selected", "true");
+      expect(rows[1]).toHaveAttribute("aria-selected", "false");
+    });
+  });
+
   it("shows the detect area the rank is built on, and where to point", async () => {
     mockApi({
       status: 200,
