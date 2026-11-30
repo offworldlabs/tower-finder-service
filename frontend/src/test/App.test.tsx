@@ -166,6 +166,39 @@ describe("App", () => {
     expect(params.get("frequencies")).toBe("95.5,101.1");
   });
 
+  // Towers 3.6 km from the receiver ranked 24th and 35th and were cut by a
+  // hard-coded limit of 20. The page asks for the route's maximum instead.
+  it("asks for every tower in range, not the top 20", async () => {
+    mockApi({ status: 200, body: { towers: [], query: null, count: 0 } });
+    const user = userEvent.setup();
+    renderApp();
+    await search(user);
+
+    await waitFor(() => expect(towersRequestUrl()).toBeDefined());
+    const params = new URL(towersRequestUrl()!, "https://towers.invalid").searchParams;
+    expect(params.get("limit")).toBe("200");
+  });
+
+  it("says so when more towers are in range than one search returns", async () => {
+    const query = {
+      latitude: 42.38708028093612,
+      longitude: -71.24905416622781,
+      altitude_m: 43,
+      radius_km: 80,
+      source: "us",
+    };
+    mockApi({
+      status: 200,
+      body: { towers: [WALTHAM_TOWER], query: { ...query, total: 243 }, count: 1 },
+    });
+    const user = userEvent.setup();
+    renderApp();
+    await search(user);
+
+    await waitFor(() => expect(document.querySelector(".summary-strip")).toBeInTheDocument());
+    expect(document.querySelector(".summary-strip")).toHaveTextContent(/of 243 in range/i);
+  });
+
   it("colours ranks by tier and lists channel-sharing partners", async () => {
     const secondTower = {
       ...WALTHAM_TOWER,

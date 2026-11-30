@@ -3,6 +3,14 @@ import type { ElevationResponse, GeocodeResponse, TowerSearchResponse } from "./
 const API_BASE = "/api";
 
 /**
+ * The most towers one search can return: the cap `GET /api/towers` puts on
+ * `limit` (backend/routes/towers.py). The page asks for this many so the list
+ * is every tower in range, not a top slice. A fixed 20 used to hide towers a
+ * few km from the receiver that happened to rank 24th.
+ */
+export const MAX_TOWERS = 200;
+
+/**
  * Search for towers near a point.
  *
  * `source` defaults to "auto", which asks the server to classify the
@@ -25,7 +33,7 @@ export async function fetchTowers(
   lat: number,
   lon: number,
   altitude = 0,
-  limit = 20,
+  limit = MAX_TOWERS,
   source = "auto",
   frequencies: number[] = [],
   signal?: AbortSignal,
